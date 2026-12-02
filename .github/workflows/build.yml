@@ -1,0 +1,80 @@
+name: Build LMC Recorder 1.21.11 (auto-extract)
+
+# Use: upload this file to  .github/workflows/build.yml  in your GitHub repo,
+# and put the source .zip (e.g. LMC-Recorder-zeeva-1.21.11-source.zip) in the repo root (or the extracted files, both work).
+# Every push builds automatically. Jar = Actions tab -> the run -> Artifacts -> guirec-mod
+# (also attached to a GitHub Release when you push a tag like v1.0.54)
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 1) extract every .zip found in the repo (outside .git) into ./_extracted
+      - name: Extract zip(s)
+        run: |
+          mkdir -p _extracted
+          find . -maxdepth 3 -iname '*.zip' -not -path './.git/*' -not -path './_extracted/*' | while read -r Z; do
+            echo "Extracting $Z"
+            unzip -o -q "$Z" -d _extracted
+          done
+          ls -R _extracted | head -40 || true
+
+      # 2) find the project folder (build.gradle) - prefers the extracted zip, falls back to the repo itself
+      - name: Find project folder
+        run: |
+          B=$(find _extracted -name build.gradle -not -path '*/.git/*' 2>/dev/null | head -1)
+          if [ -z "$B" ]; then B=$(find . -name build.gradle -not -path './.git/*' -not -path './_extracted/*' | head -1); fi
+          if [ -z "$B" ]; then echo "build.gradle NOT FOUND - put the source zip or the extracted files in the repo"; ls -R | head -50; exit 1; fi
+          D=$(dirname "$B")
+          echo "Project dir: $D"
+          echo "PROJ=$D" >> $GITHUB_ENV
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: current
+
+      - name: Pick Loom + Fabric API for 1.21.11
+        working-directory: ${{ env.PROJ }}
+        run: |
+          API=$(curl -fsSL https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api/maven-metadata.xml | grep -oP '(?<=<version>)[^<]+\+1\.21\.11(?=</version>)' | tail -1 || true)
+          echo "Fabric API: '$API'"
+          if [ -n "$API" ]; then sed -i "s/^fabric_api_version=.*/fabric_api_version=$API/" gradle.properties; fi
+          cat gradle.properties
+
+      - name: Build
+        working-directory: ${{ env.PROJ }}
+        run: gradle build --no-daemon --stacktrace
+
+      # the jar (without -sources / -dev files)
+      - name: Collect jar
+        run: |
+          mkdir -p out
+          find "${PROJ}/build/libs" -name '*.jar' -not -name '*-sources*' -not -name '*-dev*' -exec cp {} out/ \;
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guirec-mod
+          path: out/*.jar
+
+      - name: Attach jar to Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: out/*.jar
